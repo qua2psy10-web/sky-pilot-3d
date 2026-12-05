@@ -99,6 +99,13 @@
   @media (orientation:landscape) and (pointer:coarse) { .ov-rotate { display:none; } }
   .ov-final { font-size:14px; margin:10px 0 16px; opacity:.85; }
   .ov-final b { font-size:22px; color:#ffd76a; }
+  .ov-modes { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin-bottom:14px; }
+  .chip { pointer-events:auto; touch-action:manipulation; cursor:pointer;
+    background:rgba(255,255,255,.08); color:#fff; border:1px solid rgba(255,255,255,.28);
+    border-radius:999px; padding:8px 16px; font-size:13px; font-weight:600; }
+  .chip:active { transform:scale(.93); }
+  .chip.on { background:rgba(56,182,255,.32); border-color:#38b6ff; color:#e2f3ff; }
+  #modeTag { margin-top:3px; font-size:10px; letter-spacing:.08em; opacity:.8; text-align:center; }
 </style>
 </head>
 <body>
@@ -106,7 +113,7 @@
 
 <div id="hud">
   <div id="topRow">
-    <div id="scoreBox"><div class="lbl">スコア</div><div id="score">0</div></div>
+    <div id="scoreBox"><div class="lbl">スコア</div><div id="score">0</div><div id="modeTag"></div></div>
     <canvas id="compass" width="340" height="34"></canvas>
     <div id="battBox"><div class="lbl">バッテリー</div><div id="battBar"><div id="battFill"></div></div></div>
   </div>
@@ -114,6 +121,8 @@
     <span>高度 <b id="altVal">0</b> m</span><span class="sep">|</span>
     <span>速度 <b id="spdVal">0</b> km/h</span><span class="sep">|</span>
     <span id="land">🅿 着陸</span>
+    <span class="sep" id="devSep" style="display:none">|</span>
+    <span id="devSpan" style="display:none">逸脱 <b id="devVal">-</b></span>
   </div>
   <div id="tel"></div>
   <div id="combo"></div>
@@ -143,7 +152,13 @@
       <li>🔋 バッテリーが減ったら<b>着陸</b>して充電</li>
       <li>🛬 着陸したいとき：ホバーOFF＋左スティック下</li>
       <li>🏢 建物にぶつけないよう注意！</li>
+      <li>🎯 <b>練習</b>では空のガイドでスクエア／八の字飛行（クラッシュ・バッテリーなし）</li>
     </ul>
+    <div class="ov-modes">
+      <button id="modeFree" class="chip on">フリー</button>
+      <button id="modeSquare" class="chip">練習・スクエア</button>
+      <button id="modeFig8" class="chip">練習・八の字</button>
+    </div>
     <button id="ovBtn" class="primary">✈ はじめる</button>
     <div class="ov-rotate">🔄 横画面に回すと快適に遊べます</div>
     <div class="ov-keys">キーボード：WASD/矢印＝姿勢　Q/E＝旋回　Space/Shift＝昇降<br>C＝カメラ切替　R＝リセット　H＝ホバー補助　M＝サウンド　P＝ポーズ</div>
@@ -162,7 +177,7 @@ const rand  = (a,b) => a + Math.random()*(b-a);
 const rad   = d => d*Math.PI/180;
 const norm360 = d => ((d%360)+360)%360;
 const TAU   = Math.PI * 2;
-const VERSION = 9;   // bump on each deploy — shown in #tel to verify which build is running
+const VERSION = 10;   // bump on each deploy — shown in #tel to verify which build is running
 
 /* ================= renderer / scene ================= */
 const gameEl = $('#game');
@@ -496,6 +511,7 @@ const droneEuler = new THREE.Euler(0,0,0,'YXZ');
 /* ================= rings pass test ================= */
 const _v = new THREE.Vector3();
 function checkRings(t){
+  if (gameMode !== 'free') return;
   for(const r of rings){
     if (r.userData.passed || r.userData.cooldown > t) continue;
     _v.copy(drone.pos).sub(r.position);
@@ -518,6 +534,82 @@ function onRingPass(r, t){
   r.userData.normal.set(Math.sin(r.rotation.y), 0, Math.cos(r.rotation.y));
   r.userData.passed = false;
   r.userData.cooldown = t + 2;
+}
+
+/* ================= practice patterns (training stage) =================
+   The pilot flies a visible sky guide (square or figure-8). No crashes and
+   no battery drain in practice — it is a safe sandbox. */
+let gameMode = 'free';   // 'free' | 'square' | 'fig8'
+const MODE_NAME = { free:'', square:'練習・スクエア', fig8:'練習・八の字' };
+const PRACTICE_ALT = 10, PRACTICE_BAND = 6;    // guide altitude (m), on-line tolerance (m)
+let pathPts = [];     // sampled guide path
+let wpDefs = [];      // { p, ring, last }
+let lastDev = -1;
+let pracTick = 0;
+const guideGroup = new THREE.Group();
+guideGroup.visible = false;
+scene.add(guideGroup);
+
+function patternPoint(mode, t, out){
+  if (mode === 'square'){
+    const S = 30;                                // 60 m square, centred on the pad
+    const s = (((t*4)%4)+4)%4;
+    const i = Math.floor(s), f = s - i;
+    const cx = [S,-S,-S,S][i],  cz = [S,-S,-S,S][i];
+    const nx = [S,-S,-S,S][(i+1)%4], nz = [S,-S,-S,S][(i+1)%4];
+    out.set(cx + (nx-cx)*f, PRACTICE_ALT, cz + (nz-cz)*f);
+  } else {
+    const A = 25;                               // figure-8: x = A sin2t, z = A sint
+    out.set(A*Math.sin(2*t), PRACTICE_ALT, A*Math.sin(t));
+  }
+  return out;
+}
+function buildGuide(mode){
+  while (guideGroup.children.length) guideGroup.remove(guideGroup.children[0]);
+  pathPts.length = 0; wpDefs.length = 0;
+  rings.forEach(r => r.visible = (mode === 'free'));
+  if (mode === 'free'){ guideGroup.visible = false; return; }
+  guideGroup.visible = true;
+  const N = mode === 'square' ? 96 : 256;
+  const pts = [];
+  const p = new THREE.Vector3();
+  for(let i=0;i<N;i++){ patternPoint(mode, i/N, p); pts.push(p.clone()); }
+  pathPts = pts;
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color:0x53e6ff, transparent:true, opacity:0.85 })
+  );
+  guideGroup.add(line);
+  const wpGeo = new THREE.TorusGeometry(4.5, 0.35, 10, 40);
+  const wpMat = new THREE.MeshStandardMaterial({ color:0x53e6ff, emissive:0x1fb6d8, emissiveIntensity:1.6, roughness:.4 });
+  const mkGeo = new THREE.CircleGeometry(4.5, 32);
+  const mkMat = new THREE.MeshBasicMaterial({ color:0x53e6ff, transparent:true, opacity:0.22, side:THREE.DoubleSide });
+  const q = new THREE.Quaternion(), zax = new THREE.Vector3(0,0,1);
+  const nWP = mode === 'square' ? 4 : 8;
+  for(let i=0;i<nWP;i++){
+    const t = i/nWP;
+    const c = patternPoint(mode, t, new THREE.Vector3());
+    const b = patternPoint(mode, (t + (mode==='square'?0.25:0.005))%1, new THREE.Vector3());
+    const dir = new THREE.Vector3().subVectors(b, c).normalize();
+    const ring = new THREE.Mesh(wpGeo, wpMat);
+    ring.position.copy(c);
+    q.setFromUnitVectors(zax, dir);
+    ring.quaternion.copy(q);
+    guideGroup.add(ring);
+    const mk = new THREE.Mesh(mkGeo, mkMat);
+    mk.rotation.x = -Math.PI/2;
+    mk.position.set(c.x, 0.05, c.z);
+    guideGroup.add(mk);
+    wpDefs.push({ p:c, ring, last:-99 });
+  }
+}
+function setMode(m){
+  gameMode = m;
+  for (const [id, mm] of [['#modeFree','free'],['#modeSquare','square'],['#modeFig8','fig8']]){
+    const b = document.querySelector(id);
+    if (b){ b.classList.toggle('on', mm === gameMode); b.onclick = () => setMode(mm); }
+  }
+  buildGuide(m);
 }
 
 /* ================= input: virtual sticks ================= */
@@ -748,6 +840,19 @@ function updateHUD(gt){
     comboEl.classList.add('on');
   } else comboEl.classList.remove('on');
   $('#land').classList.toggle('on', drone.grounded && !drone.crashed);
+  /* practice readouts */
+  const inPractice = gameMode !== 'free' && started;
+  $('#devSpan').style.display = inPractice ? '' : 'none';
+  $('#devSep').style.display = inPractice ? '' : 'none';
+  const mt = $('#modeTag');
+  mt.textContent = MODE_NAME[gameMode];
+  mt.style.display = gameMode === 'free' ? 'none' : '';
+  if (inPractice && lastDev >= 0){
+    const dv = $('#devVal');
+    const on = lastDev < PRACTICE_BAND;
+    dv.textContent = (on ? '✓ ' : '') + lastDev.toFixed(1) + ' m';
+    dv.style.color = on ? '#4cd964' : lastDev < 15 ? '#ffd76a' : '#ff6a5a';
+  }
 }
 let toastT = -1;
 function toast(msg, ms = 1600){
@@ -771,6 +876,7 @@ const MAX_ANGLE = rad(42);
 function doReset(recharge){
   drone.pos.set(0, 0.45, 0);
   takeoffDone = false;
+  lastDev = -1; pracTick = 0;
   drone.vel.set(0,0,0);
   drone.yaw = rand(0, TAU); drone.pitch = drone.roll = 0;
   drone.yawVel = drone.pitchVel = drone.rollVel = 0;
@@ -867,7 +973,7 @@ function updateGame(dt){
 
   /* ground */
   if (drone.pos.y < drone.R){
-    if (drone.vel.y < -8 && !drone.crashed) crashDrone();
+    if (drone.vel.y < -8 && !drone.crashed && gameMode === 'free') crashDrone();
     drone.pos.y = drone.R;
     if (drone.vel.y < 0) drone.vel.y *= -0.25;
     drone.vel.x *= 0.9; drone.vel.z *= 0.9;
@@ -892,7 +998,7 @@ function updateGame(dt){
       if (mi === 3){ drone.pos.y = b.max.y + drone.R; if (drone.vel.y < 0) drone.vel.y *= -0.35; }
       if (mi === 4){ drone.pos.z = b.min.z - drone.R; if (drone.vel.z > 0) drone.vel.z *= -0.35; }
       if (mi === 5){ drone.pos.z = b.max.z + drone.R; if (drone.vel.z < 0) drone.vel.z *= -0.35; }
-      if (impact > 12 && !drone.crashed) crashDrone();
+      if (impact > 12 && !drone.crashed && gameMode === 'free') crashDrone();
       else if (impact > 3){
         AudioSys.thud();
         navigator.vibrate && navigator.vibrate(40);
@@ -915,8 +1021,32 @@ function updateGame(dt){
   /* takeoff detection */
   if (!takeoffDone && drone.pos.y > drone.R + 0.25) takeoffDone = true;
 
-  /* battery */
-  drone.battery = clamp(drone.battery - dt * (grounded ? -3 : 0.15 + drone.throttle * 1.7), 0, 100);
+  /* battery (free only — practice is a sandbox) */
+  if (gameMode === 'free')
+    drone.battery = clamp(drone.battery - dt * (grounded ? -3 : 0.15 + drone.throttle * 1.7), 0, 100);
+
+  /* practice guidance: deviation from the guide path */
+  if (gameMode !== 'free'){
+    let best = 1e9;
+    for(let i=0;i<pathPts.length;i++){
+      const d2 = pathPts[i].distanceToSquared(drone.pos);
+      if (d2 < best) best = d2;
+    }
+    lastDev = Math.sqrt(best);
+    if (!drone.crashed && drone.pos.y > 1.5 && lastDev < PRACTICE_BAND){
+      pracTick += dt;
+      if (pracTick >= 1){ pracTick -= 1; score += 10; }
+    }
+    for(const w of wpDefs){
+      if (gt - w.last > 3 && w.p.distanceToSquared(drone.pos) < 25){
+        w.last = gt;
+        score += 100; scorePopT = gt;
+        AudioSys.ring();
+      }
+    }
+  } else {
+    lastDev = -1;
+  }
 
   /* crash aftermath */
   if (drone.crashed){
@@ -1012,11 +1142,18 @@ function showOverlay(mode){
         <li>🔋 バッテリーが減ったら<b>着陸</b>して充電</li>
         <li>🛬 着陸したいとき：ホバーOFF＋左スティック下</li>
         <li>🏢 建物にぶつけないよう注意！</li>
+        <li>🎯 <b>練習</b>では空のガイドでスクエア／八の字飛行（クラッシュ・バッテリーなし）</li>
       </ul>
+      <div class="ov-modes">
+        <button id="modeFree" class="chip on">フリー</button>
+        <button id="modeSquare" class="chip">練習・スクエア</button>
+        <button id="modeFig8" class="chip">練習・八の字</button>
+      </div>
       <button id="ovBtn" class="primary">✈ はじめる</button>
       <div class="ov-rotate">🔄 横画面に回すと快適に遊べます</div>
       <div class="ov-keys">キーボード：WASD/矢印＝姿勢　Q/E＝旋回　Space/Shift＝昇降<br>C＝カメラ切替　R＝リセット　H＝ホバー補助　M＝サウンド　P＝ポーズ</div>`;
     card.querySelector('#ovBtn').onclick = startGame;
+    setMode(gameMode);   // re-bind the (re-rendered) chips + refresh guide
   } else if (mode === 'crash'){
     card.innerHTML = `
       <div class="ov-title red">💥 クラッシュ！</div>
@@ -1039,7 +1176,8 @@ function startGame(){
   doReset(false);
   drone.battery = 100;
   hideOverlay();
-  toast('🚀 離陸! 左スティック上下＝昇降', 2500);
+  if (gameMode === 'free') toast('🚀 離陸! 左スティック上下＝昇降', 2500);
+  else toast('🎯 練習! 10mまで上昇して空のガイドを飛ぼう', 3000);
 }
 /* bind the initial static menu button (the same markup ships in the HTML) */
 {
@@ -1061,6 +1199,7 @@ $('#btnCam').addEventListener('click', toggleCam);
 $('#btnHover').addEventListener('click', toggleHover);
 $('#btnReset').addEventListener('click', () => { if (started){ doReset(true); toast('リセット', 800); } });
 $('#btnPause').addEventListener('click', togglePause);
+setMode('free');   // bind the static chips + initial guide state
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && started && !paused) togglePause();
 });
@@ -1129,6 +1268,7 @@ function loop(now){
 requestAnimationFrame(loop);
 window.__threeLoaded = true;   // set last: lets the fallback warn on any module-load failure
 window.__drone = drone; window.__AudioSys = AudioSys;   // debug handles
+window.__guide = guideGroup; window.__setMode = setMode; window.__getScore = () => score;
 if (telEl) telEl.textContent = `v${VERSION} loading…`;
 {
   const vs = document.getElementById('verstamp');
