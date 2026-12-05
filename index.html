@@ -145,7 +145,7 @@
     <div class="ov-title">🚁 スカイパイロット 3D</div>
     <div class="ov-sub">ブラウザで操縦するドローン・フライトシミュレーター</div>
     <ul class="ov-help">
-      <li>🚁 はじめるで<b>自動離陸</b>、その後はホバリング</li>
+      <li>🚁 開始後、<b>左スティック上</b>を押し続けると離陸</li>
       <li>🕹️ <b>左スティック</b>：上下＝高度、左右＝旋回</li>
       <li>🕹️ <b>右スティック</b>：上下＝前後、左右＝左右へ</li>
       <li>💛 ゴールドの<b>リング</b>をくぐってスコア（連続でコンボ）</li>
@@ -177,7 +177,7 @@ const rand  = (a,b) => a + Math.random()*(b-a);
 const rad   = d => d*Math.PI/180;
 const norm360 = d => ((d%360)+360)%360;
 const TAU   = Math.PI * 2;
-const VERSION = 10;   // bump on each deploy — shown in #tel to verify which build is running
+const VERSION = 11;   // bump on each deploy — shown in #tel to verify which build is running
 
 /* ================= renderer / scene ================= */
 const gameEl = $('#game');
@@ -839,7 +839,10 @@ function updateHUD(gt){
     comboEl.textContent = `COMBO ×${Math.min(combo,5)}`;
     comboEl.classList.add('on');
   } else comboEl.classList.remove('on');
-  $('#land').classList.toggle('on', drone.grounded && !drone.crashed);
+  const land = $('#land');
+  const landTxt = takeoffDone ? '🅿 着陸' : '🚁 離陸：左スティック上へ';
+  if (land.textContent !== landTxt) land.textContent = landTxt;
+  land.classList.toggle('on', !drone.crashed && (!takeoffDone || drone.grounded));
   /* practice readouts */
   const inPractice = gameMode !== 'free' && started;
   $('#devSpan').style.display = inPractice ? '' : 'none';
@@ -907,12 +910,8 @@ function updateGame(dt){
   if (drone.battery > 15) lowWarned = false;
   if (!drone.crashed){
     if (grounded){
-      if (!takeoffDone && hover && Math.abs(inp.ly) < 0.18 && drone.battery > 10){
-        // auto takeoff
-        drone.throttle += (0.7 - drone.throttle) * Math.min(1, dt*3);
-      } else {
-        drone.throttle += inp.ly * 0.95 * dt;
-      }
+      // take off manually: hold the left stick up until the drone lifts
+      drone.throttle += inp.ly * 0.95 * dt;
     } else if (hover && Math.abs(inp.ly) < 0.18){
       const target = clamp(0.42 + drone.vel.y * 0.08, 0, 1);
       drone.throttle += (target - drone.throttle) * Math.min(1, dt*3);
@@ -1135,7 +1134,7 @@ function showOverlay(mode){
       <div class="ov-title">🚁 スカイパイロット 3D</div>
       <div class="ov-sub">ブラウザで操縦するドローン・フライトシミュレーター</div>
       <ul class="ov-help">
-        <li>🚁 はじめるで<b>自動離陸</b>、その後はホバリング</li>
+        <li>🚁 開始後、<b>左スティック上</b>を押し続けると離陸</li>
         <li>🕹️ <b>左スティック</b>：上下＝高度、左右＝旋回</li>
         <li>🕹️ <b>右スティック</b>：上下＝前後、左右＝左右へ</li>
         <li>💛 ゴールドの<b>リング</b>をくぐってスコア（連続でコンボ）</li>
@@ -1176,8 +1175,8 @@ function startGame(){
   doReset(false);
   drone.battery = 100;
   hideOverlay();
-  if (gameMode === 'free') toast('🚀 離陸! 左スティック上下＝昇降', 2500);
-  else toast('🎯 練習! 10mまで上昇して空のガイドを飛ぼう', 3000);
+  if (gameMode === 'free') toast('🚀 左スティック上へ押して離陸!', 3000);
+  else toast('🎯 左スティック上へ押して離陸、ガイドを飛ぼう', 3500);
 }
 /* bind the initial static menu button (the same markup ships in the HTML) */
 {
