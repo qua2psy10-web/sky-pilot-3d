@@ -177,7 +177,7 @@ const rand  = (a,b) => a + Math.random()*(b-a);
 const rad   = d => d*Math.PI/180;
 const norm360 = d => ((d%360)+360)%360;
 const TAU   = Math.PI * 2;
-const VERSION = 11;   // bump on each deploy — shown in #tel to verify which build is running
+const VERSION = 12;   // bump on each deploy — shown in #tel to verify which build is running
 
 /* ================= renderer / scene ================= */
 const gameEl = $('#game');
@@ -910,11 +910,19 @@ function updateGame(dt){
   if (drone.battery > 15) lowWarned = false;
   if (!drone.crashed){
     if (grounded){
-      // take off manually: hold the left stick up until the drone lifts
-      drone.throttle += inp.ly * 0.95 * dt;
+      if (Math.abs(inp.ly) < 0.18){
+        // settle on the pad (no self-launch when the stick is released)
+        drone.throttle += (0 - drone.throttle) * Math.min(1, dt*6);
+      } else {
+        // take off manually: hold the left stick up until the drone lifts
+        drone.throttle += inp.ly * 0.95 * dt;
+      }
     } else if (hover && Math.abs(inp.ly) < 0.18){
-      const target = clamp(0.42 + drone.vel.y * 0.08, 0, 1);
-      drone.throttle += (target - drone.throttle) * Math.min(1, dt*3);
+      // altitude hold: hover thrust is G/MAX_T; damp vertical velocity
+      // (climbing -> less thrust, falling -> more). The damping sign must
+      // be negative, otherwise the loop is unstable and the drone climbs away.
+      const target = clamp(0.377 - drone.vel.y * 0.08, 0, 1);
+      drone.throttle += (target - drone.throttle) * Math.min(1, dt*5);
     } else {
       drone.throttle += inp.ly * 0.95 * dt;
     }
